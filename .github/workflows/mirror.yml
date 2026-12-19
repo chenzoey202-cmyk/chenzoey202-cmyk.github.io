@@ -3,7 +3,7 @@ run-name: "INFINITE · ${{ github.event_name }} · ${{ github.event.schedule || 
 'on':
   schedule:
     # Temporary end-to-end schedule probe. Remove after test.
-    - cron: '33 9 19 12 *'
+    - cron: '39 9 19 12 *'
     # Beijing 08:00 and 22:00 (GitHub cron is UTC).
     - cron: '0 0,14 * * *'
     # Check for missed runs, without fetching site content after a success.
