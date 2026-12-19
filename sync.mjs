@@ -1,14 +1,31 @@
-// scripts/render-cloud.mjs
-import fs2 from "node:fs/promises";
-import { createHash as createHash2 } from "node:crypto";
-import { tmpdir } from "node:os";
-import path2 from "node:path";
+// scripts/cv-policy.mjs
+function parseCV(v) {
+  function check(x) {
+    if (!x) throw Error("Check the timeline dates and titles · 请检查时间线日期和标题");
+  }
+  function text(x, n) {
+    check(typeof x === "string" && x.length <= n);
+    return x.trim();
+  }
+  function pair(x, n) {
+    return { en: text(x?.en, n), zh: text(x?.zh, n) };
+  }
+  const research = pair(v?.research, 2e3);
+  check(Array.isArray(v?.timeline) && v.timeline.length <= 40);
+  const date = /^(19|20)\d\d-(0[1-9]|1[0-2])$/;
+  const timeline = v.timeline.map((x) => {
+    const start = text(x.start, 7), end = text(x.end, 7), title = pair(x.title, 200), place = pair(x.place, 240), kind = x.kind;
+    check((title.en || title.zh) && date.test(start) && (!end || date.test(end) && end >= start) && ["education", "research", "milestone"].includes(kind));
+    return { start, end, title, place, kind };
+  });
+  return { timeline, research };
+}
 
 // scripts/homepage-policy.mjs
 var topics = ["研究", "舞蹈", "音乐", "阅读", "思考"];
-var types = ["book", "film", "record"];
+var types = ["paper", "book", "film", "record", "artist"];
 function blankHomepage() {
-  return { lately: topics.map(() => ({ zh: "", en: "" })), featured: null, shelf: { book: null, film: null, record: null } };
+  return { lately: topics.map(() => ({ zh: "", en: "" })), featured: null, shelf: { paper: null, book: null, film: null, record: null, artist: null } };
 }
 function need(check) {
   if (!check) throw Error("首页设置格式有误，请检查内容和长度。");
@@ -20,7 +37,11 @@ function clean(v, n) {
 function line(v, n) {
   return { zh: clean(v?.zh, n), en: clean(v?.en, n) };
 }
-function parseHomepage(v) {
+function shelfItems(h) {
+  return types.flatMap((k) => h.shelf[k] || []);
+}
+var coverPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+function parseHomepage(v, local = false) {
   need(v && Array.isArray(v.lately) && v.lately.length === 5 && v.shelf);
   const out = blankHomepage();
   out.lately = v.lately.map((x) => line(x, 360));
@@ -33,22 +54,41 @@ function parseHomepage(v) {
   }
   for (const kind of types) {
     const list = v.shelf[kind];
-    if (list === null) continue;
+    if (list === null || (kind === "paper" || kind === "artist") && list === void 0) continue;
     need(Array.isArray(list) && list.length <= 60);
     out.shelf[kind] = list.map((i) => {
       const title = clean(i?.title, 140);
       if (!title) throw Error("请填写每一条收藏的标题，或移除空白条目。");
-      return { title, creator: clean(i.creator, 140), note: line(i.note, 800) };
+      const item = { title, creator: clean(i.creator, 140), note: line(i.note, 800) };
+      if (i.rating != null) {
+        need(Number.isInteger(i.rating) && i.rating >= 0 && i.rating <= 5);
+        if (i.rating) item.rating = i.rating;
+      }
+      if (i.cover) {
+        need(typeof i.cover === "string" && (local ? /^\/assets\/published\/[a-f0-9]{24}\.(jpg|webp|png)$/.test(i.cover) : coverPattern.test(i.cover)));
+        item.cover = i.cover;
+      }
+      if (i.workId) {
+        need(typeof i.workId === "string" && /^[a-zA-Z0-9_-]{1,120}$/.test(i.workId));
+        item.workId = i.workId;
+      }
+      if (kind === "paper") {
+        if (i.journal) item.journal = clean(i.journal, 140);
+        if (i.year) {
+          item.year = clean(i.year, 4);
+          need(/^\d{4}$/.test(item.year));
+        }
+        if (i.doi) {
+          item.doi = clean(i.doi, 300).replace(/^https?:\/\/(?:dx\.)?doi\.org\//i, "");
+          if (!/^10\.\d{4,9}\/[^\s]+$/i.test(item.doi)) throw Error("请检查 DOI · Check the DOI");
+        }
+      }
+      if (i.review) item.review = clean(i.review, 2e4);
+      return item;
     });
   }
   return out;
 }
-
-// scripts/sync-public.mjs
-import fs from "node:fs/promises";
-import path from "node:path";
-import { createHash } from "node:crypto";
-import { fileURLToPath } from "node:url";
 
 // scripts/sync-policy.mjs
 var plainObject = (value) => value && typeof value === "object" && !Array.isArray(value);
@@ -92,6 +132,81 @@ var fileTypes = /* @__PURE__ */ new Map([
   ["video/mp4", "mp4"],
   ["video/webm", "webm"]
 ]);
+
+// scripts/snapshot-policy.mjs
+function shelfAssets(site) {
+  return site.settings.homepage ? shelfItems(site.settings.homepage).flatMap((i) => i.cover ? [localPublishedAsset(i.cover, true)] : []) : [];
+}
+var object = (value) => value && typeof value === "object" && !Array.isArray(value);
+function keys(value, allowed, label) {
+  if (!object(value)) throw new Error(`${label}格式不正确`);
+  for (const key of Object.keys(value)) if (!allowed.includes(key)) throw new Error(`${label}包含未获准公开的字段：${key}`);
+}
+function localPublishedAsset(value, imageOnly = false) {
+  if (typeof value !== "string" || !/^\/assets\/published\/[a-f0-9]{24}\.(png|jpg|webp|gif|pdf|txt|mp3|m4a|wav|mp4|webm)$/.test(value)) throw new Error("公开资源路径不在白名单内");
+  if (imageOnly && !/\.(png|jpg|webp|gif)$/.test(value)) throw new Error("头像和封面必须是图片");
+  return value;
+}
+function sanitizeSnapshot(site, publication) {
+  keys(site, ["schemaVersion", "generatedAt", "settings", "portraitUrl", "privateWorkspaceUrl"], "网站快照");
+  keys(publication, ["schemaVersion", "entries", "attachments"], "作品快照");
+  if (site.schemaVersion !== 1 || publication.schemaVersion !== 1) throw new Error("公开快照版本不正确");
+  keys(site.settings, ["displayName", "tagline", "bioTitle", "bio", "footer", "categories", "homepage", "cv"], "公开网站设置");
+  for (const field of ["tagline", "bioTitle", "bio", "footer"]) keys(site.settings[field], ["zh", "en"], "双语文字");
+  if (!Array.isArray(site.settings.categories) || site.settings.categories.length !== 4) throw new Error("公开站需保留四个作品栏目");
+  for (const c of site.settings.categories) {
+    keys(c, ["key", "name", "description", "coverUrl", "showOnHome", "subcategories"], "公开分类");
+    keys(c.name, ["zh", "en"], "分类名称");
+    keys(c.description, ["zh", "en"], "分类说明");
+    if (c.coverUrl) localPublishedAsset(c.coverUrl, true);
+    if (!Array.isArray(c.subcategories)) throw new Error("二级分类格式不正确");
+    for (const child of c.subcategories) {
+      keys(child, ["key", "name"], "公开二级分类");
+      keys(child.name, ["zh", "en"], "二级分类名称");
+    }
+  }
+  if (!Array.isArray(publication.entries) || !Array.isArray(publication.attachments)) throw new Error("作品快照格式不正确");
+  for (const e of publication.entries) keys(e, ["id", "title", "body", "category", "subcategory", "tags", "createdAt", "updatedAt", "space", "status", "visibility"], "公开作品");
+  for (const a of publication.attachments) {
+    keys(a, ["id", "entryId", "name", "mime", "size", "url"], "公开附件");
+    localPublishedAsset(a.url);
+    if (!fileTypes.has(a.mime)) throw new Error("公开附件类型未获准");
+  }
+  const clean2 = publicEntries(publication), assets = new Map(publication.attachments.map((a) => [a.id, a]));
+  if (clean2.attachments.length !== publication.attachments.length) throw new Error("附件不属于公开作品");
+  const config = publicSettings({ isOwner: false, settings: { ...site.settings, categories: site.settings.categories.map((c) => ({ ...c, coverId: "" })) } }, /* @__PURE__ */ new Map());
+  if (site.settings.cv) config.cv = parseCV(site.settings.cv);
+  if (site.settings.homepage) {
+    const home = parseHomepage(site.settings.homepage, true);
+    for (const i of shelfItems(home)) if (i.workId && !clean2.entries.some((e) => e.id === i.workId)) delete i.workId;
+    if (home.featured) home.featured = home.featured.filter((id) => clean2.entries.some((e) => e.id === id));
+    config.homepage = home;
+  }
+  const categoryKeys = new Set(config.categories.map((c) => c.key));
+  if (categoryKeys.size !== 4 || [...categoryKeys].some((k) => !["学术", "灵光一刻", "感知与沉淀", "热爱"].includes(k))) throw new Error("主分类标识不正确");
+  for (const e of clean2.entries) if (!categoryKeys.has(e.category)) throw new Error("公开作品的主分类不存在");
+  config.categories.forEach((c, i) => {
+    c.coverUrl = site.settings.categories[i].coverUrl || "";
+  });
+  const privateUrl = new URL(site.privateWorkspaceUrl);
+  if (privateUrl.origin !== "https://between-lab-and-life.bushy-aspen-3881.chatgpt.site" || privateUrl.pathname !== "/signin-with-chatgpt" || privateUrl.username || privateUrl.password) throw new Error("私人工作台链接不正确");
+  return {
+    site: { schemaVersion: 1, generatedAt: copyText(site.generatedAt, 60), settings: config, portraitUrl: localPublishedAsset(site.portraitUrl, true), privateWorkspaceUrl: privateUrl.href },
+    publication: { schemaVersion: 1, entries: clean2.entries, attachments: clean2.attachments.map((a) => ({ ...a, url: localPublishedAsset(assets.get(a.id).url) })) }
+  };
+}
+
+// scripts/render-cloud.mjs
+import fs2 from "node:fs/promises";
+import { createHash as createHash2 } from "node:crypto";
+import { tmpdir } from "node:os";
+import path2 from "node:path";
+
+// scripts/sync-public.mjs
+import fs from "node:fs/promises";
+import path from "node:path";
+import { createHash } from "node:crypto";
+import { fileURLToPath } from "node:url";
 
 // scripts/asset-policy.mjs
 var mimeType = (value) => typeof value === "string" ? value.split(";")[0].trim().toLowerCase() : "";
@@ -242,7 +357,7 @@ async function syncPublicSite({ rootDir = defaultRoot, fetchImpl = globalThis.fe
         redirect: "error",
         credentials: "omit",
         signal: AbortSignal.timeout(6e4),
-        headers: { Accept: endpoint.startsWith("/api/files/") || endpoint === "/api/home-portrait" ? "*/*" : "application/json" }
+        headers: { Accept: endpoint.startsWith("/api/shelf-cover/") || endpoint.startsWith("/api/files/") || endpoint === "/api/home-portrait" ? "*/*" : "application/json" }
       });
       if (!result.ok) throw new Error(`公开接口请求失败：${endpoint}（${result.status}）`);
       return result;
@@ -282,11 +397,20 @@ async function syncPublicSite({ rootDir = defaultRoot, fetchImpl = globalThis.fe
       assets.set(file.id, { ...file, ...await download(endpoint, file.mime) });
     }
     const portrait = await download("/api/home-portrait", void 0, true);
+    const home = configuration.homepage && parseHomepage(configuration.homepage);
+    const covers = /* @__PURE__ */ new Map();
+    if (home) for (const item of shelfItems(home)) {
+      if (item.workId && !entries.some((e) => e.id === item.workId)) delete item.workId;
+      if (!item.cover) continue;
+      if (!covers.has(item.cover)) covers.set(item.cover, (await download("/api/shelf-cover/" + item.cover, void 0, true)).url);
+      item.cover = covers.get(item.cover);
+    }
     const check = await snapshot();
     if (hash(JSON.stringify(check)) !== hash(JSON.stringify([configuration, content]))) throw new Error("下载期间公开内容发生改变，未覆盖现有快照；请重新同步");
     const generatedAt = (/* @__PURE__ */ new Date()).toISOString();
     const site = { schemaVersion: 1, generatedAt, settings: publicSettings(configuration, assets), portraitUrl: portrait.url, privateWorkspaceUrl: origin + "/signin-with-chatgpt?return_to=/" };
-    if (configuration.homepage) site.settings.homepage = parseHomepage(configuration.homepage);
+    if (home) site.settings.homepage = home;
+    if (configuration.cv) site.settings.cv = parseCV(configuration.cv);
     const exported = { schemaVersion: 1, entries, attachments: [...assets.values()] };
     await fileSystem.writeFile(path.join(stage, "content/site.json"), JSON.stringify(site, null, 2) + "\n");
     await fileSystem.writeFile(path.join(stage, "content/entries.json"), JSON.stringify(exported, null, 2) + "\n");
@@ -308,64 +432,6 @@ async function syncPublicSite({ rootDir = defaultRoot, fetchImpl = globalThis.fe
       await fileSystem.unlink(marker);
     }
   }
-}
-
-// scripts/snapshot-policy.mjs
-var object = (value) => value && typeof value === "object" && !Array.isArray(value);
-function keys(value, allowed, label) {
-  if (!object(value)) throw new Error(`${label}格式不正确`);
-  for (const key of Object.keys(value)) if (!allowed.includes(key)) throw new Error(`${label}包含未获准公开的字段：${key}`);
-}
-function localPublishedAsset(value, imageOnly = false) {
-  if (typeof value !== "string" || !/^\/assets\/published\/[a-f0-9]{24}\.(png|jpg|webp|gif|pdf|txt|mp3|m4a|wav|mp4|webm)$/.test(value)) throw new Error("公开资源路径不在白名单内");
-  if (imageOnly && !/\.(png|jpg|webp|gif)$/.test(value)) throw new Error("头像和封面必须是图片");
-  return value;
-}
-function sanitizeSnapshot(site, publication) {
-  keys(site, ["schemaVersion", "generatedAt", "settings", "portraitUrl", "privateWorkspaceUrl"], "网站快照");
-  keys(publication, ["schemaVersion", "entries", "attachments"], "作品快照");
-  if (site.schemaVersion !== 1 || publication.schemaVersion !== 1) throw new Error("公开快照版本不正确");
-  keys(site.settings, ["displayName", "tagline", "bioTitle", "bio", "footer", "categories", "homepage"], "公开网站设置");
-  for (const field of ["tagline", "bioTitle", "bio", "footer"]) keys(site.settings[field], ["zh", "en"], "双语文字");
-  if (!Array.isArray(site.settings.categories) || site.settings.categories.length !== 4) throw new Error("公开站需保留四个作品栏目");
-  for (const c of site.settings.categories) {
-    keys(c, ["key", "name", "description", "coverUrl", "showOnHome", "subcategories"], "公开分类");
-    keys(c.name, ["zh", "en"], "分类名称");
-    keys(c.description, ["zh", "en"], "分类说明");
-    if (c.coverUrl) localPublishedAsset(c.coverUrl, true);
-    if (!Array.isArray(c.subcategories)) throw new Error("二级分类格式不正确");
-    for (const child of c.subcategories) {
-      keys(child, ["key", "name"], "公开二级分类");
-      keys(child.name, ["zh", "en"], "二级分类名称");
-    }
-  }
-  if (!Array.isArray(publication.entries) || !Array.isArray(publication.attachments)) throw new Error("作品快照格式不正确");
-  for (const e of publication.entries) keys(e, ["id", "title", "body", "category", "subcategory", "tags", "createdAt", "updatedAt", "space", "status", "visibility"], "公开作品");
-  for (const a of publication.attachments) {
-    keys(a, ["id", "entryId", "name", "mime", "size", "url"], "公开附件");
-    localPublishedAsset(a.url);
-    if (!fileTypes.has(a.mime)) throw new Error("公开附件类型未获准");
-  }
-  const clean2 = publicEntries(publication), assets = new Map(publication.attachments.map((a) => [a.id, a]));
-  if (clean2.attachments.length !== publication.attachments.length) throw new Error("附件不属于公开作品");
-  const config = publicSettings({ isOwner: false, settings: { ...site.settings, categories: site.settings.categories.map((c) => ({ ...c, coverId: "" })) } }, /* @__PURE__ */ new Map());
-  if (site.settings.homepage) {
-    const home = parseHomepage(site.settings.homepage);
-    if (home.featured) home.featured = home.featured.filter((id) => clean2.entries.some((e) => e.id === id));
-    config.homepage = home;
-  }
-  const categoryKeys = new Set(config.categories.map((c) => c.key));
-  if (categoryKeys.size !== 4 || [...categoryKeys].some((k) => !["学术", "灵光一刻", "感知与沉淀", "热爱"].includes(k))) throw new Error("主分类标识不正确");
-  for (const e of clean2.entries) if (!categoryKeys.has(e.category)) throw new Error("公开作品的主分类不存在");
-  config.categories.forEach((c, i) => {
-    c.coverUrl = site.settings.categories[i].coverUrl || "";
-  });
-  const privateUrl = new URL(site.privateWorkspaceUrl);
-  if (privateUrl.origin !== "https://between-lab-and-life.bushy-aspen-3881.chatgpt.site" || privateUrl.pathname !== "/signin-with-chatgpt" || privateUrl.username || privateUrl.password) throw new Error("私人工作台链接不正确");
-  return {
-    site: { schemaVersion: 1, generatedAt: copyText(site.generatedAt, 60), settings: config, portraitUrl: localPublishedAsset(site.portraitUrl, true), privateWorkspaceUrl: privateUrl.href },
-    publication: { schemaVersion: 1, entries: clean2.entries, attachments: clean2.attachments.map((a) => ({ ...a, url: localPublishedAsset(assets.get(a.id).url) })) }
-  };
 }
 
 // scripts/render-cloud.mjs
@@ -395,7 +461,7 @@ async function renderCloud(root, fetchImpl = fetch) {
       if (!(await fs2.lstat(file)).isFile()) throw Error("Missing public application file");
       await put(name, await fs2.readFile(file));
     }
-    const refs = /* @__PURE__ */ new Set([site.portraitUrl, ...s.categories.map((c) => c.coverUrl).filter(Boolean), ...publication.attachments.map((a) => a.url)]);
+    const refs = /* @__PURE__ */ new Set([site.portraitUrl, ...shelfAssets(site), ...s.categories.map((c) => c.coverUrl).filter(Boolean), ...publication.attachments.map((a) => a.url)]);
     for (const ref of [...refs].sort()) {
       const file = path2.basename(ref), bytes = await fs2.readFile(path2.join(temp, "public/assets/published", file));
       if (!file.startsWith(digest(bytes).slice(0, 24) + ".")) throw Error("Bad asset hash");
