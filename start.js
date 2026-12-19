@@ -1,0 +1,1 @@
+import('./infinite.js').catch(()=>{document.getElementById('boot-status').textContent='请重试轻量首页 / Please try the lightweight home';});
