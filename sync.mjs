@@ -21,6 +21,45 @@ function parseCV(v) {
   return { timeline, research };
 }
 
+// src/photo-text.js
+var studioId = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
+var staticId = /^[a-f0-9]{24}\.(webp|png|jpg)$/;
+function token(a) {
+  return "[[photo:" + a.layout + "|" + a.photos.map((p) => p.id + ":" + encodeURIComponent(p.caption.replace(/[\uD800-\uDFFF]/gu, "�"))).join("|") + "]]";
+}
+function splitPhotos(value) {
+  const text = [], albums = [];
+  let from = 0;
+  for (const m of value.matchAll(/\[\[photo:(single|pair|grid|strip)\|([^\[\]\s]{1,18000})\]\]/g)) {
+    const fields = m[2].split("|");
+    if (fields.length > 9) continue;
+    const photos = [];
+    for (const field of fields) {
+      const [id, encoded, extra] = field.split(":");
+      if (!(studioId.test(id) || staticId.test(id)) || extra !== void 0 || encoded === void 0) break;
+      try {
+        const caption = decodeURIComponent(encoded);
+        if (caption.length > 160 || /[\r\n\0]/.test(caption)) break;
+        photos.push({ id, caption });
+      } catch {
+        break;
+      }
+    }
+    if (!photos.length || photos.length !== fields.length) continue;
+    text.push(value.slice(from, m.index));
+    from = m.index + m[0].length;
+    albums.push({ layout: m[1], photos });
+  }
+  text.push(value.slice(from));
+  return { text, albums };
+}
+function joinPhotos(text, albums) {
+  return text.map((s, i) => s + (albums[i] ? token(albums[i]) : "")).join("");
+}
+function photoIds(s) {
+  return splitPhotos(s).albums.flatMap((a) => a.photos.map((p) => p.id));
+}
+
 // scripts/homepage-policy.mjs
 var topics = ["研究", "舞蹈", "音乐", "阅读", "思考"];
 var types = ["paper", "book", "film", "record", "artist"];
@@ -134,8 +173,14 @@ var fileTypes = /* @__PURE__ */ new Map([
 ]);
 
 // scripts/snapshot-policy.mjs
-function shelfAssets(site) {
-  return site.settings.homepage ? shelfItems(site.settings.homepage).flatMap((i) => i.cover ? [localPublishedAsset(i.cover, true)] : []) : [];
+function shelfAssets(site, publication) {
+  const items = site.settings.homepage ? shelfItems(site.settings.homepage) : [];
+  const fields = [...items.map((i) => i.review || ""), ...(publication?.entries || []).map((e) => e.body)];
+  const inline = fields.flatMap(photoIds).map((id) => {
+    if (!staticId.test(id)) throw Error("Invalid static photo");
+    return localPublishedAsset("/assets/published/" + id, true);
+  });
+  return [...items.flatMap((i) => i.cover ? [localPublishedAsset(i.cover, true)] : []), ...inline];
 }
 var object = (value) => value && typeof value === "object" && !Array.isArray(value);
 function keys(value, allowed, label) {
@@ -357,7 +402,7 @@ async function syncPublicSite({ rootDir = defaultRoot, fetchImpl = globalThis.fe
         redirect: "error",
         credentials: "omit",
         signal: AbortSignal.timeout(6e4),
-        headers: { Accept: endpoint.startsWith("/api/shelf-cover/") || endpoint.startsWith("/api/files/") || endpoint === "/api/home-portrait" ? "*/*" : "application/json" }
+        headers: { Accept: endpoint.startsWith("/api/inline/") || endpoint.startsWith("/api/shelf-cover/") || endpoint.startsWith("/api/files/") || endpoint === "/api/home-portrait" ? "*/*" : "application/json" }
       });
       if (!result.ok) throw new Error(`公开接口请求失败：${endpoint}（${result.status}）`);
       return result;
@@ -398,9 +443,25 @@ async function syncPublicSite({ rootDir = defaultRoot, fetchImpl = globalThis.fe
     }
     const portrait = await download("/api/home-portrait", void 0, true);
     const home = configuration.homepage && parseHomepage(configuration.homepage);
+    const images = /* @__PURE__ */ new Map();
+    async function inline(value) {
+      const { text, albums } = splitPhotos(value);
+      for (const a of albums) for (const photo of a.photos) {
+        const id = photo.id;
+        if (!studioId.test(id)) throw Error("Invalid inline image identifier");
+        if (!images.has(id)) {
+          const asset = await download("/api/inline/" + id, void 0, true);
+          images.set(id, asset.url.split("/").pop());
+        }
+        photo.id = images.get(id);
+      }
+      return joinPhotos(text, albums);
+    }
+    for (const e of entries) e.body = await inline(e.body);
     const covers = /* @__PURE__ */ new Map();
     if (home) for (const item of shelfItems(home)) {
       if (item.workId && !entries.some((e) => e.id === item.workId)) delete item.workId;
+      if (item.review) item.review = await inline(item.review);
       if (!item.cover) continue;
       if (!covers.has(item.cover)) covers.set(item.cover, (await download("/api/shelf-cover/" + item.cover, void 0, true)).url);
       item.cover = covers.get(item.cover);
@@ -461,7 +522,7 @@ async function renderCloud(root, fetchImpl = fetch) {
       if (!(await fs2.lstat(file)).isFile()) throw Error("Missing public application file");
       await put(name, await fs2.readFile(file));
     }
-    const refs = /* @__PURE__ */ new Set([site.portraitUrl, ...shelfAssets(site), ...s.categories.map((c) => c.coverUrl).filter(Boolean), ...publication.attachments.map((a) => a.url)]);
+    const refs = /* @__PURE__ */ new Set([site.portraitUrl, ...shelfAssets(site, publication), ...s.categories.map((c) => c.coverUrl).filter(Boolean), ...publication.attachments.map((a) => a.url)]);
     for (const ref of [...refs].sort()) {
       const file = path2.basename(ref), bytes = await fs2.readFile(path2.join(temp, "public/assets/published", file));
       if (!file.startsWith(digest(bytes).slice(0, 24) + ".")) throw Error("Bad asset hash");
