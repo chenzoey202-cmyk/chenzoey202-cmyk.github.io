@@ -404,10 +404,10 @@ async function renderCloud(root, fetchImpl = fetch) {
     const template = await fs2.readFile(path2.join(root, "index.html"), "utf8");
     const before = template.slice(0, template.indexOf("<title>"));
     if (!before.startsWith("<!doctype html>") || !before.includes("Content-Security-Policy")) throw Error("Invalid shell");
-    const head = before.replace(/<meta name="description" content="[^"]*">/, () => '<meta name="description" content="' + esc(s.tagline.zh) + '">');
-    const links = s.categories.map((c) => '<a href="?collection=' + encodeURIComponent(c.key) + '">' + esc(c.name.zh) + " · " + esc(c.name.en) + "</a>").join("");
+    const head = before.replace('<html lang="zh-CN">', '<html lang="en">').replace(/<meta name="description" content="[^"]*">/, () => '<meta name="description" content="' + esc(s.tagline.en || s.tagline.zh) + '">');
+    const links = s.categories.map((c) => '<a href="?collection=' + encodeURIComponent(c.key) + '">' + esc(c.name.en) + " · " + esc(c.name.zh) + "</a>").join("");
     const h = version.copy().digest("hex").slice(0, 12);
-    const html = head + "<title>" + esc(s.displayName) + '</title><link rel="icon" href="./favicon.svg"><link rel="stylesheet" href="./infinite.css?v=' + h + '"></head><body><div id="root"><main class="boot-home"><h1>' + esc(s.displayName) + "</h1><p>" + esc(s.tagline.zh) + "<br>" + esc(s.tagline.en) + '</p><img src="./' + path2.basename(site.portraitUrl) + '" alt=""><nav>' + links + '</nav><small id="boot-status" role="status">正在打开我的空间 / Opening my space…</small><a href="?view=lite">轻量首页 / Lightweight home</a></main></div><script type="application/json" id="site-data">' + json(site) + '</script><script type="application/json" id="entries-data">' + json(publication) + '</script><script type="module" src="./infinite.js?v=' + h + '"></script></body></html>';
+    const html = head + "<title>" + esc(s.displayName) + '</title><link rel="icon" href="./favicon.svg"><link rel="stylesheet" href="./infinite.css?v=' + h + '"></head><body><div id="root"><main class="boot-home"><h1>' + esc(s.displayName) + "</h1><p>" + esc(s.tagline.en) + "<br>" + esc(s.tagline.zh) + '</p><img src="./' + path2.basename(site.portraitUrl) + '" alt=""><nav>' + links + '</nav><small id="boot-status" role="status">Opening my space… / 正在打开我的空间</small><a href="?view=lite">Lightweight home / 轻量首页</a></main></div><script type="application/json" id="site-data">' + json(site) + '</script><script type="application/json" id="entries-data">' + json(publication) + '</script><script type="module" src="./infinite.js?v=' + h + '"></script></body></html>';
     await put("index.html", html);
     const stamp = version.digest("hex");
     await fs2.writeFile(path2.join(output, "version.txt"), stamp);
