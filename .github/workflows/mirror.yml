@@ -1,7 +1,13 @@
 name: INFINITE public sync
-on:
+run-name: "INFINITE · ${{ github.event_name }} · ${{ github.event.schedule || 'on demand' }}"
+'on':
   schedule:
-    - cron: '13,43 * * * *'
+    # Temporary end-to-end schedule probe. Remove after test.
+    - cron: '33 9 19 12 *'
+    # Beijing 08:00 and 22:00 (GitHub cron is UTC).
+    - cron: '0 0,14 * * *'
+    # Check for missed runs, without fetching site content after a success.
+    - cron: '27 0,14 * * *'
   workflow_dispatch:
     inputs:
       preview:
@@ -15,14 +21,53 @@ concurrency:
   group: infinite-pages
   cancel-in-progress: false
 jobs:
-  build:
+  gate:
     if: github.ref == 'refs/heads/main' && github.repository == 'chenzoey202-cmyk/chenzoey202-cmyk.github.io'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      actions: read
+    outputs:
+      sync: ${{ steps.slot.outputs.sync }}
+    steps:
+      - id: slot
+        name: Check for a successful sync in this time slot
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          node --input-type=module <<'NODE'
+          import {appendFileSync} from 'node:fs';
+          const env = process.env;
+          let sync = true;
+          if (env.GITHUB_EVENT_NAME === 'schedule') {
+            const start = new Date();
+            start.setUTCHours(start.getUTCHours() >= 14 ? 14 : 0, 0, 0, 0);
+            const url = new URL(env.GITHUB_API_URL + '/repos/' + env.GITHUB_REPOSITORY + '/actions/workflows/mirror.yml/runs');
+            url.search = new URLSearchParams({branch:'main',event:'schedule',status:'success',created:'>='+start.toISOString().slice(0,19)+'Z',per_page:'100'});
+            try {
+              const r = await fetch(url,{headers:{Authorization:'Bearer '+env.GH_TOKEN},redirect:'error',signal:AbortSignal.timeout(12000)});
+              if (!r.ok) throw Error();
+              const {workflow_runs:runs} = await r.json();
+              sync = !runs.some(run => String(run.id) !== env.GITHUB_RUN_ID && run.head_sha === env.GITHUB_SHA && run.event === 'schedule' && run.conclusion === 'success' && new Date(run.created_at) >= start);
+            } catch {
+              console.log('::warning::Could not read run history. Continuing with content version check.');
+            }
+          }
+          const result = sync ? 'Check public content' : 'Already synchronized in this time slot';
+          console.log(result);
+          appendFileSync(env.GITHUB_STEP_SUMMARY, result+'\n');
+          appendFileSync(env.GITHUB_OUTPUT,'sync='+sync+'\n');
+          NODE
+  build:
+    needs: gate
+    if: needs.gate.outputs.sync == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 12
     permissions:
       contents: read
     outputs:
       changed: ${{ steps.sync.outputs.changed }}
+      version: ${{ steps.sync.outputs.version }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -31,15 +76,18 @@ jobs:
         with:
           node-version: 22
       - id: sync
-        run: node sync.mjs
-      - if: steps.sync.outputs.changed == 'true'
+        run: |
+          node sync.mjs
+          echo "version=$(cat _site/version.txt)" >> "$GITHUB_OUTPUT"
+          echo "Public snapshot: $(cut -c1-12 _site/version.txt)" >> "$GITHUB_STEP_SUMMARY"
+      - if: steps.sync.outputs.changed == 'true' && !inputs.preview && github.event_name != 'push'
         uses: actions/upload-pages-artifact@v4
         with:
           path: _site
           retention-days: 1
   publish:
     needs: build
-    if: needs.build.outputs.changed == 'true' && !inputs.preview && (github.event_name != 'push' || github.run_number > 1)
+    if: needs.build.outputs.changed == 'true' && !inputs.preview && github.event_name != 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -51,3 +99,21 @@ jobs:
     steps:
       - id: release
         uses: actions/deploy-pages@v4
+      - name: Verify the deployed public version
+        env:
+          EXPECTED: ${{ needs.build.outputs.version }}
+        run: |
+          node --input-type=module <<'NODE'
+          const expected = process.env.EXPECTED;
+          for (let i = 0; i < 10; i++) {
+            try {
+              const r = await fetch('https://chenzoey202-cmyk.github.io/version.txt?check='+Date.now(),{credentials:'omit',redirect:'error',signal:AbortSignal.timeout(10000)});
+              if (r.ok && (await r.text()).trim() === expected) {
+                console.log('Public version confirmed: '+expected.slice(0,12));
+                process.exit(0);
+              }
+            } catch {}
+            await new Promise(resolve=>setTimeout(resolve,10000));
+          }
+          throw new Error('Published version not yet visible.');
+          NODE
