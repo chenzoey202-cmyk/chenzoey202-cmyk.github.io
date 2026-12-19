@@ -1,0 +1,53 @@
+name: INFINITE public sync
+on:
+  schedule:
+    - cron: '13,43 * * * *'
+  workflow_dispatch:
+    inputs:
+      preview:
+        type: boolean
+        description: Check without publishing
+        default: false
+  push:
+    branches: [main]
+permissions: {}
+concurrency:
+  group: infinite-pages
+  cancel-in-progress: false
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main' && github.repository == 'chenzoey202-cmyk/chenzoey202-cmyk.github.io'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    permissions:
+      contents: read
+    outputs:
+      changed: ${{ steps.sync.outputs.changed }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - id: sync
+        run: node sync.mjs
+      - if: steps.sync.outputs.changed == 'true'
+        uses: actions/upload-pages-artifact@v4
+        with:
+          path: _site
+          retention-days: 1
+  publish:
+    needs: build
+    if: needs.build.outputs.changed == 'true' && !inputs.preview && (github.event_name != 'push' || github.run_number > 1)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.release.outputs.page_url }}
+    steps:
+      - id: release
+        uses: actions/deploy-pages@v4
