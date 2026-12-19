@@ -2,8 +2,6 @@ name: INFINITE public sync
 run-name: "INFINITE · ${{ github.event_name }} · ${{ github.event.schedule || 'on demand' }}"
 'on':
   schedule:
-    # Temporary end-to-end schedule probe. Remove after test.
-    - cron: '39 9 19 12 *'
     # Beijing 08:00 and 22:00 (GitHub cron is UTC).
     - cron: '0 0,14 * * *'
     # Check for missed runs, without fetching site content after a success.
@@ -80,14 +78,14 @@ jobs:
           node sync.mjs
           echo "version=$(cat _site/version.txt)" >> "$GITHUB_OUTPUT"
           echo "Public snapshot: $(cut -c1-12 _site/version.txt)" >> "$GITHUB_STEP_SUMMARY"
-      - if: steps.sync.outputs.changed == 'true' && !inputs.preview && github.event_name != 'push'
+      - if: steps.sync.outputs.changed == 'true' && !inputs.preview
         uses: actions/upload-pages-artifact@v4
         with:
           path: _site
           retention-days: 1
   publish:
     needs: build
-    if: needs.build.outputs.changed == 'true' && !inputs.preview && github.event_name != 'push'
+    if: needs.build.outputs.changed == 'true' && !inputs.preview
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
